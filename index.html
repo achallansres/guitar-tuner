@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Guitar tuner</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="A minimal guitar tuner. Sound stays on your device.">
+<meta name="theme-color" content="#9cc7d8">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Tuner">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<style>
+:root{color-scheme:light;--body:#9cc7d8;--ink:#10222b;--guard:#fff;--needle:#c9301c;--tuned:#43d17c}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none}
+body{display:flex;flex-direction:column;background:var(--body);color:var(--ink);
+  font:17px/1.35 ui-rounded,"SF Pro Rounded",-apple-system,system-ui,sans-serif;
+  -webkit-user-select:none;user-select:none;touch-action:manipulation;transition:background .2s}
+body.tuned{background:var(--tuned)}
+main{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:space-evenly;
+  padding:calc(env(safe-area-inset-top) + 12px) max(24px,env(safe-area-inset-right)) 16px max(24px,env(safe-area-inset-left));text-align:center}
+#note{font-size:min(56vw,32vh);font-weight:800;line-height:.9;transition:opacity .3s}
+#string{min-height:1.35em;font-variant-numeric:tabular-nums;transition:opacity .3s}
+.faded #note,.faded #string{opacity:.45}
+#gauge{position:relative;width:100%;max-width:440px;height:76px}
+#ticks{position:absolute;inset:0;display:flex;justify-content:space-between;align-items:center}
+#ticks i{width:2px;height:20px;background:var(--ink);opacity:.5}
+#ticks i:nth-child(6){width:4px;height:76px;opacity:1;border-radius:2px}
+#needle{position:absolute;top:8px;left:50%;width:10px;height:60px;margin-left:-5px;border-radius:5px;
+  background:var(--needle);opacity:0;transition:left .12s linear,opacity .3s,background .2s}
+.live #needle{opacity:1}
+.tuned #needle{background:var(--ink)}
+#status{min-height:2.7em;font-size:22px;font-weight:700;line-height:1.35}
+#status small{display:block;font-size:16px;font-weight:500}
+#start{font:inherit;font-size:20px;font-weight:700;min-height:60px;padding:0 36px;border:0;border-radius:30px;background:var(--ink);color:#fff}
+#start[hidden],#status[hidden]{display:none}
+footer{background:var(--guard);border-radius:28px 28px 0 0;height:min(34vh,270px);
+  padding:0 max(12px,env(safe-area-inset-right)) 0 max(12px,env(safe-area-inset-left));display:flex;flex-direction:column}
+#auto{font:inherit;font-size:16px;align-self:center;min-height:48px;padding:0 20px;border:0;background:none;color:var(--ink)}
+#strings{flex:1;display:grid;grid-template-columns:repeat(6,1fr);width:100%;max-width:460px;margin:0 auto}
+#strings button{font:inherit;font-size:22px;font-weight:700;color:var(--ink);background:none;border:0;padding:0;
+  display:flex;flex-direction:column;align-items:center}
+#strings b{display:grid;place-items:center;width:46px;height:46px;border-radius:50%;transition:background .15s,color .15s}
+#strings button::after{content:"";flex:1;width:var(--w);background:#8b979d;transition:background .15s}
+#strings .on b{background:var(--ink);color:#fff}
+#strings .on::after{background:var(--ink)}
+button:focus-visible{outline:3px solid var(--needle);outline-offset:-3px}
+@media(orientation:landscape) and (max-height:500px){
+  body{flex-direction:row}main{padding-block:12px}#note{font-size:34vh}#gauge{height:48px}#ticks i:nth-child(6){height:48px}#needle{top:4px;height:40px}
+  footer{width:44%;height:100%;border-radius:28px 0 0 28px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body class="faded">
+<main>
+  <div>
+    <div id="note">E</div>
+    <div id="string">Standard tuning</div>
+  </div>
+  <div id="gauge" aria-hidden="true"><div id="ticks"></div><div id="needle"></div></div>
+  <button id="start">Start tuning</button>
+  <div id="status" role="status" hidden></div>
+</main>
+<footer>
+  <button id="auto" aria-live="polite">Finding strings automatically</button>
+  <div id="strings"></div>
+</footer>
+<script type="module">
+import { STRINGS, cents, nearestString, detectPitch, createSmoother } from './pitch.js';
+
+const $ = (id) => document.getElementById(id);
+const IN_TUNE = 5;       // cents either side that count as in tune
+const HOLD_MS = 1500;    // keep the last reading this long after the note fades
+const smoother = createSmoother();
+let audio = null, stream = null, analyser = null, samples = null;
+let locked = null, lastHeard = 0, lastRun = 0, wake = null, wanted = false, opening = false;
+
+$('ticks').innerHTML = '<i></i>'.repeat(11);
+$('strings').innerHTML = STRINGS.map((s, i) =>
+  `<button data-i="${i}" aria-pressed="false" aria-label="${s.note}, ${s.name}" style="--w:${6 - i * 0.9}px"><b>${s.note}</b></button>`).join('');
+const buttons = [...$('strings').children];
+
+function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
+function setStatus(main, detail = '') {
+  if ($('status').dataset.text === main + detail) return;
+  $('status').dataset.text = main + detail;
+  $('status').replaceChildren(main);
+  if (detail) $('status').append(Object.assign(document.createElement('small'), { textContent: detail }));
+}
+function mark(i) { buttons.forEach((b, n) => b.classList.toggle('on', n === i)); }
+
+function idle() {
+  smoother.reset();
+  document.body.className = 'faded';
+  mark(locked);
+  if (locked !== null) {
+    setText($('note'), STRINGS[locked].note);
+    setText($('string'), STRINGS[locked].name);
+  }
+  setStatus(locked === null ? 'Play a string' : `Play the ${STRINGS[locked].name}`);
+}
+
+function show(hz) {
+  const i = locked ?? nearestString(hz);
+  const off = cents(hz, STRINGS[i].hz);
+  const tuned = Math.abs(off) <= IN_TUNE;
+  document.body.className = tuned ? 'live tuned' : 'live';
+  setText($('note'), STRINGS[i].note);
+  setText($('string'), `${STRINGS[i].name}, ${hz.toFixed(1)} Hz`);
+  $('needle').style.left = `${50 + Math.max(-50, Math.min(50, off))}%`;
+  mark(i);
+  if (tuned) setStatus('In tune');
+  else setStatus(off < 0 ? 'Too low' : 'Too high', off < 0 ? 'Tighten the string' : 'Loosen the string');
+}
+
+function loop(now) {
+  if (!stream) return;
+  requestAnimationFrame(loop);
+  if (now - lastRun < 45) return;
+  lastRun = now;
+  analyser.getFloatTimeDomainData(samples);
+  const raw = detectPitch(samples, audio.sampleRate);
+  const hz = raw && smoother.push(raw);
+  if (hz) { lastHeard = now; show(hz); }
+  else if (now - lastHeard > HOLD_MS) idle();
+}
+
+function stop() {
+  stream?.getTracks().forEach((t) => t.stop());
+  audio?.close().catch(() => {});
+  wake?.release().catch(() => {});
+  stream = audio = analyser = wake = null;
+}
+
+function offerStart(label, message = '') {
+  stop();
+  document.body.className = 'faded';
+  $('start').textContent = label;
+  $('start').hidden = false;
+  $('status').hidden = !message;
+  setStatus(message);
+}
+
+async function start() {
+  if (opening || stream) return;
+  opening = true;
+  wanted = true;
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('unsupported');
+    audio = new (window.AudioContext || window.webkitAudioContext)();
+    const resumed = audio.resume(); // must begin inside the tap on iPhone
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+    await resumed;
+    analyser = audio.createAnalyser();
+    analyser.fftSize = 4096;
+    analyser.smoothingTimeConstant = 0;
+    samples = new Float32Array(analyser.fftSize);
+    const silent = audio.createGain(); // Safari only runs nodes that reach the output
+    silent.gain.value = 0;
+    audio.createMediaStreamSource(stream).connect(analyser).connect(silent).connect(audio.destination);
+    stream.getAudioTracks()[0].onended = () => offerStart('Start again');
+    $('start').hidden = true;
+    $('status').hidden = false;
+    idle();
+    requestAnimationFrame(loop);
+    navigator.wakeLock?.request('screen').then((w) => { if (stream) wake = w; else w.release(); }).catch(() => {});
+  } catch (e) {
+    wanted = false;
+    offerStart('Try again',
+      e.name === 'NotAllowedError' ? 'Allow microphone access in Safari to tune'
+      : e.name === 'NotFoundError' ? 'No microphone found'
+      : e.message === 'unsupported' ? 'This browser cannot use the microphone'
+      : 'The microphone did not start');
+  } finally {
+    opening = false;
+  }
+}
+
+$('start').onclick = start;
+buttons.forEach((b, i) => b.onclick = () => setLock(locked === i ? null : i));
+$('auto').onclick = () => setLock(null);
+function setLock(i) {
+  locked = i;
+  buttons.forEach((b, n) => b.setAttribute('aria-pressed', n === i));
+  $('auto').textContent = i === null ? 'Finding strings automatically' : 'Back to automatic';
+  lastHeard = 0;
+  if (stream) idle();
+  else { mark(i); if (i !== null) { setText($('note'), STRINGS[i].note); setText($('string'), STRINGS[i].name); } }
+}
+
+// Free the microphone when the app is hidden. iOS needs a fresh tap to restart sound reliably.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && wanted && !opening) offerStart('Resume tuning');
+});
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
