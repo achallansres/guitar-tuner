@@ -28,6 +28,7 @@ const check = (ok, label) => { if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'F
 const cases = {
   clean: {},
   quiet: { level: 0.006 },
+  'very quiet': { level: 0.002 },
   noisy: { noise: 0.015 },
   'weak bass': { bass: 0.15 },
   'weak bass, noisy': { bass: 0.2, noise: 0.01 },

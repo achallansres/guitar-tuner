@@ -11,8 +11,10 @@ export const STRINGS = [
 
 const MIN_HZ = 60;
 const MAX_HZ = 700;
-const MIN_LEVEL = 0.0006; // iPhone levels are low with automatic gain off
+const MIN_LEVEL = 0.0002; // iPhone levels are low with automatic gain off
+const QUIET = 0.0008;     // below this, only a very clear note counts
 const MIN_CLARITY = 0.88;
+const QUIET_CLARITY = 0.95;
 
 export const cents = (hz, target) => 1200 * Math.log2(hz / target);
 
@@ -52,7 +54,8 @@ export function detectPitch(raw, fullRate) {
     x[i] = input[i] - mean;
     energy += x[i] * x[i];
   }
-  if (Math.sqrt(energy / n) < MIN_LEVEL) return null;
+  const level = Math.sqrt(energy / n);
+  if (level < MIN_LEVEL) return null;
 
   // Normalised similarity between the signal and itself shifted by each lag.
   const maxLag = Math.min(Math.ceil(sampleRate / MIN_HZ) + 2, n >> 1);
@@ -84,7 +87,7 @@ export function detectPitch(raw, fullRate) {
 
   // The first hump nearly as tall as the tallest is one full period.
   const tallest = Math.max(...peaks.map((p) => sim[p]));
-  if (tallest < MIN_CLARITY) return null;
+  if (tallest < (level < QUIET ? QUIET_CLARITY : MIN_CLARITY)) return null;
   const first = peaks.find((q) => sim[q] >= tallest * 0.93);
   let period = refine(sim, first);
 
