@@ -1,5 +1,7 @@
 import { STRINGS, cents, nearestString, analyse } from './pitch.js';
 import { createTracker } from './tracker.js';
+import { pluck as playString, RATE } from './pluck.js';
+import { TUNINGS, applyTuning } from './tunings.js';
 
 const detectPitch = (x, rate) => { const r = analyse(x, rate); return r.clarity >= 0.86 ? r.hz : null; };
 
@@ -111,6 +113,25 @@ const at = (hz, c) => hz * 2 ** (c / 1200);
   const t = performance.now();
   for (let k = 0; k < 100; k++) detectPitch(wave, 48000);
   console.log(`     ${((performance.now() - t) / 100).toFixed(2)} ms per reading on this Mac`);
+}
+{ // The sounds the app plays must themselves be in tune, in every tuning.
+  let worst = 0, loudest = 0, bad = '';
+  for (const tuning of TUNINGS) {
+    applyTuning(tuning.id);
+    STRINGS.forEach((s, i) => {
+      const x = playString(s.hz, i, 2.4);
+      for (const v of x) loudest = Math.max(loudest, Math.abs(v));
+      for (const sec of [0.15, 0.6, 1.3]) {
+        const r = analyse(x.subarray(sec * RATE, sec * RATE + N), RATE);
+        const off = r.hz ? Math.abs(cents(r.hz, s.hz)) : 999;
+        if (off > 1 || nearestString(s.hz) !== i) bad += ` ${tuning.id}:${s.note}`;
+        worst = Math.max(worst, off);
+      }
+    });
+  }
+  applyTuning('standard');
+  check(!bad && loudest <= 0.86, `played strings are in tune in ${TUNINGS.length} tunings, worst ${worst.toFixed(2)} cents${bad}`);
+  check(Math.abs(STRINGS[0].hz - 82.407) < 0.001 && Math.abs(STRINGS[4].hz - 246.942) < 0.001, 'standard tuning frequencies are right');
 }
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);

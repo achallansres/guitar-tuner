@@ -121,6 +121,7 @@ export function createTracker() {
     push,
     view,
     lock(i) { locked = i; phase = 'idle'; recent = []; other = []; tuned = false; inSince = null; },
+    clearDone() { done.clear(); },
     reset() { phase = 'idle'; recent = []; other = []; tuned = false; inSince = null; last = 0; },
   };
 }

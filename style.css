@@ -13,20 +13,26 @@ body::before{background:radial-gradient(100% 43% at 50% 57%,#4a3527 0,#2b1f18 42
 #glow{background:radial-gradient(110% 46% at 50% 54%,#2f9a68 0,#185a3d 40%,rgba(16,13,11,0) 100%);opacity:0;transition:opacity .45s;will-change:opacity}
 [data-state=tuned] #glow{opacity:.85}
 
-#auto{position:absolute;z-index:2;top:calc(env(safe-area-inset-top) + 6px);right:max(12px,env(safe-area-inset-right));height:44px;padding:0 6px}
-#auto span{display:block;padding:6px 14px;border-radius:16px;font-size:14px;font-weight:600;
+#auto,#tuning{position:absolute;z-index:2;top:calc(env(safe-area-inset-top) + 6px);height:44px;padding:0 6px;display:grid;align-items:center}
+#auto{right:max(12px,env(safe-area-inset-right))}
+#tuning{left:max(12px,env(safe-area-inset-left))}
+#tuning select{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:16px;cursor:pointer}
+#tuning:focus-within span{outline:2px solid var(--ivory);outline-offset:3px}
+#tuning span::after{content:"";display:inline-block;width:6px;height:6px;margin:0 1px 3px 8px;border:solid currentColor;border-width:0 1.6px 1.6px 0;transform:rotate(45deg)}
+#auto span,#tuning span{display:block;white-space:nowrap;padding:6px 14px;border-radius:16px;font-size:14px;font-weight:600;
   background:rgba(244,235,220,.07);box-shadow:inset 0 0 0 1px rgba(244,235,220,.28);transition:background .2s,color .2s}
 #auto[aria-pressed=true] span{background:var(--ivory);color:#1d1510}
 
 main{position:relative;flex:none;width:100%;display:flex;flex-direction:column;align-items:center;text-align:center;
   padding:calc(env(safe-area-inset-top) + 14px) max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left))}
-#dial{position:relative;width:min(100%,420px,54vh);aspect-ratio:360/200}
+#dial{position:relative;margin-top:clamp(12px,3.6vh,32px);width:min(100%,420px,54vh);aspect-ratio:360/200}
 #scale{position:absolute;inset:0;width:100%;height:100%}
 #center{position:absolute;inset:31% 0 0;display:grid;place-items:center}
 #center>*{grid-area:1/1}
 #note{font:600 min(34vw,132px,18.5vh)/1 ui-serif,"New York",Georgia,serif;letter-spacing:-.02em;
   background:linear-gradient(#fffaf0 25%,#cdb798 90%);-webkit-background-clip:text;background-clip:text;color:transparent;
   padding:0 .1em;transition:opacity .35s}
+sup{font:600 .52em/1 -apple-system,system-ui,sans-serif;letter-spacing:0;margin-left:.04em;vertical-align:.62em;line-height:0}
 [data-state=tuned] #note{background-image:linear-gradient(#e9fff3 20%,#62e6a4 90%)}
 #start{width:min(24vw,96px,13.5vh);aspect-ratio:1;border-radius:50%;color:#2a1c12;display:grid;place-items:center;
   background:radial-gradient(circle at 34% 26%,#fffaf0 0,#efe0c6 46%,#c6ab84 100%);
@@ -36,7 +42,7 @@ main{position:relative;flex:none;width:100%;display:flex;flex-direction:column;a
 #start svg{width:44%;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
 #start rect{fill:currentColor;stroke:none}
 #start,#note{visibility:hidden;opacity:0}
-[data-state=off] #start,[data-state=note] #note,[data-state=tuned] #note{visibility:visible;opacity:1}
+[data-state=off] #start,[data-state=note] #note,[data-state=tuned] #note,[data-state=demo] #note{visibility:visible;opacity:1}
 [data-state=held] #note{visibility:visible;opacity:.38}
 
 #status{min-height:54px;margin-top:4px;max-width:340px}
@@ -48,10 +54,11 @@ main{position:relative;flex:none;width:100%;display:flex;flex-direction:column;a
 #head{position:relative;flex:1;min-height:0;width:100%;margin-top:6px;overflow:hidden;display:flex;justify-content:center;align-items:flex-start;container-type:size;
   -webkit-mask-image:linear-gradient(#000 80%,transparent);mask-image:linear-gradient(#000 80%,transparent)}
 #art{position:relative;flex:none;width:min(100cqw,95cqh,480px);aspect-ratio:360/640;transition:opacity .5s}
-[data-state=off] #art{opacity:.62}
+[data-state=off]:not(.ringing) #art{opacity:.62}
 #art img{display:block;width:100%;height:100%;-webkit-user-drag:none}
 #strings{position:absolute;inset:0;width:100%;pointer-events:none}
-#pegs button{position:absolute;width:14.9%;min-width:44px;aspect-ratio:54/50;border-radius:31%/34%;transform:translate(-50%,-50%);
+#strum{position:absolute;left:27%;right:27%;top:9%;bottom:0;touch-action:none;cursor:pointer}
+#pegs button{position:absolute;touch-action:manipulation;width:14.9%;min-width:44px;aspect-ratio:54/50;border-radius:31%/34%;transform:translate(-50%,-50%);
   font:600 min(5.4cqw,22px)/1 ui-serif,"New York",Georgia,serif;color:#33200f;text-shadow:0 1px 0 rgba(255,250,235,.75);
   transition:box-shadow .25s,background .25s,color .25s}
 #pegs .on{background:rgba(240,146,76,.42);box-shadow:0 0 0 2px var(--copper),0 0 26px 3px rgba(240,146,76,.6)}
@@ -62,7 +69,8 @@ main{position:relative;flex:none;width:100%;display:flex;flex-direction:column;a
 
 @media(orientation:landscape) and (max-height:500px){
   body{flex-direction:row}
-  main{width:50%}#dial{width:min(100%,92vh)}#note{font-size:27vh}#start{width:21vh}
-  #head{width:50%;height:100%;margin:0}#auto{right:auto;left:max(12px,env(safe-area-inset-left))}
+  main{width:50%}#dial{margin-top:0;width:min(100%,92vh)}#note{font-size:27vh}#start{width:21vh}
+  #head{width:50%;height:100%;margin:0}#auto{right:auto;left:calc(50% - 90px)}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+#pegs sup{font-size:.68em}
