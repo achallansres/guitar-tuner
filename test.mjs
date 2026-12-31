@@ -1,4 +1,7 @@
-import { STRINGS, cents, nearestString, detectPitch, createSmoother } from './pitch.js';
+import { STRINGS, cents, nearestString, analyse } from './pitch.js';
+import { createTracker } from './tracker.js';
+
+const detectPitch = (x, rate) => { const r = analyse(x, rate); return r.clarity >= 0.86 ? r.hz : null; };
 
 const N = 4096;
 let seed = 7;
@@ -38,15 +41,16 @@ for (const [name, opts] of Object.entries(cases)) {
   for (const rate of [44100, 48000]) for (const [i, s] of STRINGS.entries()) for (const off of [-50, -20, -5, 0, 5, 20, 50]) {
     const hz = s.hz * 2 ** (off / 1200);
     const wave = pluck(hz, rate, 1.2, { ...opts, stretch: 0 });
-    const smoother = createSmoother();
+    const tracker = createTracker();
+    tracker.lock(i);
     for (let at = Math.round(rate * 0.1); at + N < wave.length; at += 2205) {
       total++;
       const got = detectPitch(wave.subarray(at, at + N), rate);
       if (!got) { missed++; continue; }
       if (nearestString(got) !== i) wrong++;
       worst = Math.max(worst, Math.abs(cents(got, hz)));
-      const display = smoother.push(got);
-      if (display) shown = Math.max(shown, Math.abs(cents(display, hz)));
+      const v = tracker.push(analyse(wave.subarray(at, at + N), rate), (at / rate) * 1000);
+      if (v.phase === 'note') shown = Math.max(shown, Math.abs(v.cents - off));
     }
   }
   // Within 5 cents is "in tune", so a displayed reading must be well inside that.
@@ -68,12 +72,39 @@ check(detectPitch(new Float32Array(N), 48000) === null, 'silence gives no note')
   for (let k = 0; k < 100; k++) if (detectPitch(Float32Array.from({ length: N }, () => 0.1 * rand()), 48000)) hits++;
   check(hits === 0, `white noise gives no note (${hits} of 100)`);
 }
+
+// Tracker behaviour, fed one reading per screen refresh.
+const feed = (tracker, list, from = 0) => list.map((r, k) => {
+  const v = tracker.push(typeof r === 'number' ? { hz: r, clarity: 0.98, level: 0.02 } : r, from + k * 16.7);
+  return { phase: v.phase, string: v.string, cents: v.cents, tuned: v.tuned, done: v.done.size };
+});
+const times = (n, f) => Array.from({ length: n }, (_, k) => f(k));
+const at = (hz, c) => hz * 2 ** (c / 1200);
 {
-  const s = createSmoother();
-  check(s.push(110) === null && s.push(110) === null && s.push(110) === 110, 'needs three matching readings to start');
-  check(s.push(220) === 110 && s.push(110) === 110, 'one-off octave jump is ignored');
-  s.push(147); s.push(147);
-  check(s.push(147) === 147, 'a real change of string is followed');
+  const v = feed(createTracker(), times(20, () => 110));
+  check(v[1].phase === 'idle' && v[6].phase === 'note', 'a note starts after about a tenth of a second');
+  check(feed(createTracker(), [110, 300, 95, 210, 140, 400, 110, 260]).every((x) => x.phase === 'idle'), 'scattered readings never start a note');
+}
+{
+  const v = feed(createTracker(), [...times(30, () => 110), ...times(10, () => 220), ...times(30, () => 110)]);
+  check(v.slice(10).every((x) => x.string === 1 && Math.abs(x.cents) < 1), 'a brief octave misreading is ignored');
+  const w = feed(createTracker(), [...times(30, () => 110), ...times(20, () => 146.832)]);
+  check(w.at(-1).string === 2 && Math.abs(w.at(-1).cents) < 1, 'a real change of string is followed');
+}
+{
+  const count = (v, key) => v.slice(1).filter((x, k) => x[key] !== v[k][key]).length;
+  const edge = feed(createTracker(), times(300, (k) => at(110, 5 + 2.5 * Math.sin(k / 3)))).slice(12);
+  check(count(edge, 'tuned') <= 1, `green does not flicker at the edge (${count(edge, 'tuned')} changes)`);
+  const between = feed(createTracker(), times(300, (k) => at(127.1, 20 * Math.sin(k / 9)))).slice(12);
+  check(count(between, 'string') === 0, 'the string does not flip between neighbours');
+  const right = feed(createTracker(), times(90, () => 110));
+  check(right.at(-1).tuned && right.at(-1).done === 1, 'a steady in-tune note is ticked off');
+}
+{
+  const quiet = () => ({ hz: null, clarity: 0, level: 0.0003 });
+  const v = feed(createTracker(), [...times(30, () => 110), ...times(8, quiet), ...times(10, () => 110), ...times(200, quiet)]);
+  check(v.slice(10, 48).every((x) => x.phase === 'note'), 'a short dropout does not interrupt the note');
+  check(v[70].phase === 'held' && v.at(-1).phase === 'idle', 'a finished note is held, then cleared');
 }
 {
   const wave = pluck(82.4, 48000, 0.3).subarray(4800, 4800 + N);

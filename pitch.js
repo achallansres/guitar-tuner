@@ -12,9 +12,6 @@ export const STRINGS = [
 const MIN_HZ = 60;
 const MAX_HZ = 700;
 const MIN_LEVEL = 0.0002; // iPhone levels are low with automatic gain off
-const QUIET = 0.0008;     // below this, only a very clear note counts
-const MIN_CLARITY = 0.88;
-const QUIET_CLARITY = 0.95;
 
 export const cents = (hz, target) => 1200 * Math.log2(hz / target);
 
@@ -38,11 +35,13 @@ function soften(x, width) {
   return out;
 }
 
-// Returns the frequency in Hz, or null when there is no clear note.
-export function detectPitch(raw, fullRate) {
+// Returns the frequency in Hz (null when there is none), how clear the note is from 0 to 1,
+// and how loud the sound is.
+export function analyse(raw, fullRate) {
   const width = Math.round(fullRate / 2800);
   const smooth = soften(soften(raw, width), width);
-  const input = smooth.filter((_, i) => i % 2 === 0); // half the samples, a quarter of the work
+  const input = new Float32Array(smooth.length >> 1); // half the samples, a quarter of the work
+  for (let i = 0; i < input.length; i++) input[i] = smooth[i * 2];
   const sampleRate = fullRate / 2;
   const n = input.length;
   let mean = 0;
@@ -55,7 +54,7 @@ export function detectPitch(raw, fullRate) {
     energy += x[i] * x[i];
   }
   const level = Math.sqrt(energy / n);
-  if (level < MIN_LEVEL) return null;
+  if (level < MIN_LEVEL) return { hz: null, clarity: 0, level };
 
   // Normalised similarity between the signal and itself shifted by each lag.
   const maxLag = Math.min(Math.ceil(sampleRate / MIN_HZ) + 2, n >> 1);
@@ -83,11 +82,10 @@ export function detectPitch(raw, fullRate) {
     }
   }
   if (top) peaks.push(top);
-  if (!peaks.length) return null;
+  if (!peaks.length) return { hz: null, clarity: 0, level };
 
   // The first hump nearly as tall as the tallest is one full period.
   const tallest = Math.max(...peaks.map((p) => sim[p]));
-  if (tallest < (level < QUIET ? QUIET_CLARITY : MIN_CLARITY)) return null;
   const first = peaks.find((q) => sim[q] >= tallest * 0.93);
   let period = refine(sim, first);
 
@@ -99,7 +97,7 @@ export function detectPitch(raw, fullRate) {
     if (sim[q] < tallest * 0.9 || sim[q] < sim[q - 1] || sim[q] < sim[q + 1]) break;
     period = refine(sim, q) / k;
   }
-  return sampleRate / period;
+  return { hz: sampleRate / period, clarity: tallest, level };
 }
 
 // Finds the true top of a peak that falls between samples.
@@ -107,28 +105,4 @@ function refine(sim, p) {
   const a = sim[p - 1], b = sim[p], c = sim[p + 1];
   const bend = a - 2 * b + c;
   return p + (bend ? (a - c) / (2 * bend) : 0);
-}
-
-// Steadies readings: takes the median, and ignores a jump until it repeats.
-export function createSmoother(size = 7, confirm = 3) {
-  let recent = [];
-  let jump = [];
-  const median = (list) => [...list].sort((p, q) => p - q)[list.length >> 1];
-  return {
-    reset() { recent = []; jump = []; },
-    push(hz) {
-      if (!recent.length || Math.abs(cents(hz, median(recent))) >= 60) {
-        if (jump.length && Math.abs(cents(hz, jump[0])) > 60) jump = [];
-        jump.push(hz);
-        if (jump.length < confirm) return recent.length ? median(recent) : null;
-        recent = jump;
-        jump = [];
-      } else {
-        jump = [];
-        recent.push(hz);
-        if (recent.length > size) recent.shift();
-      }
-      return median(recent);
-    },
-  };
 }

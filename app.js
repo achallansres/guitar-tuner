@@ -1,20 +1,21 @@
-import { STRINGS, cents, nearestString, detectPitch, createSmoother } from './pitch.js';
+import { STRINGS, analyse } from './pitch.js';
+import { createTracker } from './tracker.js';
 import { createMic } from './mic.js';
 
 const $ = (id) => document.getElementById(id);
-const IN_TUNE = 5;      // cents either side that count as in tune
-const DONE_MS = 600;    // in tune for this long ticks the string off
-const HOLD_MS = 2500;   // keep the last note on screen this long after it fades
 const SPREAD = 58;      // degrees the needle swings each way, for 50 cents
+const IN_TUNE = 5;      // width of the center mark, in cents each side
+const LISTEN_MS = 28;   // analyse sound on every other screen refresh; the needle glides in between
+const TEXT_MS = 220;    // change the number at most this often, so it can be read
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 // Peg and post positions on the headstock, in the order of STRINGS.
 const PEGS = [[34, 250, 112], [34, 160, 118], [34, 70, 124], [326, 70, 236], [326, 160, 242], [326, 250, 248]];
 const slot = (i) => 145 + i * 14;
 
-const smoother = createSmoother();
-const done = new Set();
-let locked = null, current = null, lastNote = 0, lastRun = 0, tunedSince = 0, level = 0, wake = null, startedAt = 0;
+const tracker = createTracker();
+let view = tracker.view();
+let wake = null, startedAt = 0, lastFrame = 0, lastRead = 0, level = 0, sound = 0;
 
 // ---------- drawing ----------
 $('ticks').innerHTML = Array.from({ length: 21 }, (_, k) => {
@@ -46,55 +47,65 @@ function say(main, detail = '') {
   if (a.textContent !== main) a.textContent = main;
   if (b.textContent !== detail) b.textContent = detail;
 }
+let painted = '';
 function paintPegs() {
+  const key = [view.string, view.locked, ...view.done].join();
+  if (key === painted) return;
+  painted = key;
   pegs.forEach((p, i) => {
-    p.classList.toggle('on', i === current);
-    p.classList.toggle('done', done.has(i));
-    p.setAttribute('aria-pressed', i === locked);
-    wires[i].classList.toggle('on', i === current);
+    p.classList.toggle('on', i === view.string);
+    p.classList.toggle('done', view.done.has(i));
+    p.setAttribute('aria-pressed', i === view.locked);
+    wires[i].classList.toggle('on', i === view.string);
   });
-  $('auto').setAttribute('aria-pressed', locked === null);
+  $('auto').setAttribute('aria-pressed', view.locked === null);
 }
 
 // ---------- states ----------
-function listening() {
-  if (document.body.dataset.state !== 'listening') smoother.reset();
-  tunedSince = 0;
-  current = locked;
-  paintPegs();
-  setState('listening');
+function sayListening() {
   if (!mic.heard && performance.now() - startedAt > 1000) say('Connecting', 'Waiting for the microphone');
-  else if (done.size === 6 && locked === null) say('All six in tune', 'Play any string to check it');
-  else if (locked === null) say('Play a string', 'One at a time, near the phone');
-  else say(`Play ${STRINGS[locked].note}`, STRINGS[locked].name);
+  else if (view.locked !== null) say(`Play ${STRINGS[view.locked].note}`, STRINGS[view.locked].name);
+  else if (view.done.size === 6) say('All six in tune', 'Play any string to check it');
+  else say('Play a string', 'One at a time, near the phone');
 }
 
-function showNote(hz, now) {
-  const i = locked ?? nearestString(hz);
-  const off = cents(hz, STRINGS[i].hz);
-  const tuned = Math.abs(off) <= IN_TUNE;
-  if (i !== current) tunedSince = 0;
-  current = i;
-  if (!tuned) { tunedSince = 0; done.delete(i); }
-  else if (!tunedSince) tunedSince = now;
-  else if (now - tunedSince > DONE_MS) done.add(i);
+let textAt = 0, textFor = '', shown = 0;
+function sayNote(now) {
+  const { string, tuned, cents } = view;
+  const name = STRINGS[string].name;
+  const kind = tuned ? `tuned${string}` : `${string}${cents < 0}`;
+  if (kind === textFor && (tuned || now - textAt < TEXT_MS || Math.abs(cents - shown) < 0.8)) return;
+  textFor = kind;
+  textAt = now;
+  shown = cents;
+  const n = Math.max(1, Math.round(Math.abs(cents)));
+  const amount = n > 100 ? 'more than a semitone' : n === 1 ? '1 cent' : `${n} cents`;
+  if (tuned) say('In tune', name);
+  else say(cents < 0 ? 'Tighten' : 'Loosen', `${name}, ${amount} ${cents < 0 ? 'low' : 'high'}`);
+}
+
+function render(now) {
   paintPegs();
-  setState(tuned ? 'tuned' : 'note');
-  if ($('note').textContent !== STRINGS[i].note) $('note').textContent = STRINGS[i].note;
-  $('needle').style.transform = `rotate(${Math.max(-50, Math.min(50, off)) / 50 * SPREAD}deg)`;
-  const n = Math.round(Math.abs(off));
-  const amount = n > 100 ? 'more than a semitone' : `${n} cents`;
-  if (tuned) say('In tune', STRINGS[i].name);
-  else say(off < 0 ? 'Tighten' : 'Loosen', `${STRINGS[i].name}, ${amount} ${off < 0 ? 'low' : 'high'}`);
+  if (view.phase === 'idle') {
+    setState('listening');
+    textFor = '';
+    sayListening();
+  } else if (view.phase === 'held') setState('held');
+  else {
+    if ($('note').textContent !== STRINGS[view.string].note) $('note').textContent = STRINGS[view.string].note;
+    setState(view.tuned ? 'tuned' : 'note');
+    sayNote(now);
+  }
 }
 
 function off(message = 'Tap to start', detail = 'Standard tuning') {
   mic.stop();
   wake?.release().catch(() => {});
   wake = null;
-  current = locked;
+  tracker.reset();
+  view = tracker.view();
   paintPegs();
-  wires.forEach((_, i) => drawWire(i));
+  stillWires();
   setState('off');
   say(message, detail);
 }
@@ -109,7 +120,9 @@ const PROBLEMS = {
 const mic = createMic({
   onReady() {
     startedAt = performance.now();
-    listening();
+    tracker.reset();
+    view = tracker.view();
+    render(startedAt);
     requestAnimationFrame(loop);
     navigator.wakeLock?.request('screen').then((w) => { if (mic.running) wake = w; else w.release(); }).catch(() => {});
   },
@@ -119,45 +132,69 @@ const mic = createMic({
   },
 });
 
+// Everything moves once per screen refresh, by an amount that depends on the time passed, so
+// it looks the same at any frame rate.
 let looping = 0;
 function loop() {
   const id = ++looping;
+  lastFrame = performance.now();
   const step = (now) => {
-    if (id !== looping || !mic.running && document.body.dataset.state === 'off') return;
+    if (id !== looping || document.body.dataset.state === 'off') return;
     requestAnimationFrame(step);
-    animate(now);
-    if (now - lastRun < 45) return;
-    lastRun = now;
-    const sound = mic.read();
-    if (document.body.dataset.state === 'off') return; // reading can find that the microphone has failed
-    level = sound ? loudness(sound) : 0;
-    const raw = sound && detectPitch(sound, mic.sampleRate);
-    const hz = raw && smoother.push(raw);
-    if (hz) { lastNote = now; showNote(hz, now); }
-    else if (now - lastNote > HOLD_MS || !['note', 'tuned', 'held'].includes(document.body.dataset.state)) listening();
-    else if (now - lastNote > 350) { setState('held'); tunedSince = 0; }
+    if (now - lastRead >= LISTEN_MS) {
+      lastRead = now;
+      const wave = mic.read();
+      if (document.body.dataset.state === 'off') return; // reading can find that the microphone has failed
+      const reading = wave ? analyse(wave, mic.sampleRate) : { hz: null, clarity: 0, level: 0 };
+      level = reading.level;
+      view = tracker.push(reading, now);
+      render(now);
+    }
+    animate(now, Math.min(100, Math.max(0, now - lastFrame)));
+    lastFrame = now;
   };
   requestAnimationFrame(step);
 }
 
-// Loudness from 0 to 1, spread so that a quiet room still moves the meter a little.
-function loudness(x) {
-  let sum = 0;
-  for (const v of x) sum += v * v;
-  return Math.max(0, Math.min(1, (10 * Math.log10(sum / x.length + 1e-12) + 78) / 55));
+let needle = null, bend = 0, moving = null;
+function stillWires() {
+  if (moving !== null) drawWire(moving);
+  moving = null;
+  bend = 0;
+  needle = null;
 }
 
-let eased = 0;
-function animate(now) {
-  eased += (level - eased) * 0.25;
-  const still = calm.matches;
-  bars.forEach((b, k) => {
-    const shape = 1 - Math.abs(k - 3) * 0.2;
-    const wobble = still ? 1 : 0.75 + 0.25 * Math.sin(now / 90 + k * 1.9);
-    b.style.height = `${Math.max(8, 80 * eased * shape * wobble).toFixed(1)}px`;
+function animate(now, dt) {
+  const near = (ms) => 1 - Math.exp(-dt / ms);
+
+  // The needle glides to its target, but appears in place when a note starts.
+  if (view.phase === 'note') {
+    const target = Math.max(-50, Math.min(50, view.cents));
+    needle = needle === null ? target : needle + (target - needle) * near(30);
+    $('needle').style.transform = `rotate(${(needle / 50 * SPREAD).toFixed(2)}deg)`;
+  } else needle = null;
+
+  // The meter rises quickly and falls slowly. Room hiss barely moves it.
+  const loud = Math.max(0, Math.min(1, (20 * Math.log10(level + 1e-6) + 64) / 42));
+  sound += (loud - sound) * near(loud > sound ? 60 : 260);
+  if (view.phase === 'idle') bars.forEach((b, k) => {
+    const wobble = calm.matches ? 1 : 0.85 + 0.15 * Math.sin(now / 170 + k * 1.9);
+    const height = Math.max(8, 80 * sound * (1 - Math.abs(k - 3) * 0.2) * wobble);
+    b.style.clipPath = `inset(${((80 - height) / 2).toFixed(1)}px 0 round 4px)`;
   });
-  const sounding = current !== null && ['note', 'tuned'].includes(document.body.dataset.state);
-  wires.forEach((_, i) => drawWire(i, sounding && i === current && !still ? Math.sin(now / 14) * (2 + eased * 7) : 0));
+
+  // Only the string being played moves.
+  const playing = view.phase === 'note' && !calm.matches ? view.string : null;
+  if (playing !== null && playing !== moving) {
+    if (moving !== null) drawWire(moving);
+    moving = playing;
+    bend = 0;
+  }
+  if (moving !== null) {
+    bend += ((playing === null ? 0 : 1.5 + sound * 6) - bend) * near(120);
+    if (playing === null && bend < 0.15) stillWires();
+    else drawWire(moving, Math.sin(now / 15) * bend);
+  }
 }
 
 // ---------- controls ----------
@@ -166,12 +203,12 @@ $('start').onclick = () => {
   mic.start();
 };
 const lock = (i) => {
-  locked = i;
-  lastNote = 0;
-  if (mic.running) listening();
-  else { current = i; paintPegs(); }
+  tracker.lock(i);
+  view = tracker.view();
+  if (mic.running) render(performance.now());
+  else paintPegs();
 };
-pegs.forEach((p, i) => p.onclick = () => lock(locked === i ? null : i));
+pegs.forEach((p, i) => p.onclick = () => lock(view.locked === i ? null : i));
 $('auto').onclick = () => lock(null);
 document.addEventListener('pointerdown', () => mic.nudge());
 
