@@ -5,29 +5,26 @@
 <title>Guitar tuner</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="A minimal guitar tuner. Sound stays on your device.">
-<meta name="theme-color" content="#9cc7d8">
+<meta name="theme-color" content="#100d0b">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Tuner">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
+<link rel="preload" as="image" href="headstock.webp">
 <link rel="stylesheet" href="style.css">
 </head>
 <body data-state="off">
+<div id="glow" aria-hidden="true"></div>
+<button id="auto" aria-pressed="true"><span>Auto</span></button>
 <main>
-  <button id="auto" aria-pressed="true">Auto</button>
   <div id="dial">
-    <svg viewBox="0 0 360 206" aria-hidden="true">
-      <g id="ticks"></g>
-      <path id="target"/>
-    </svg>
-    <div id="needle" aria-hidden="true"></div>
+    <canvas id="scale" aria-hidden="true"></canvas>
     <div id="center">
       <button id="start" aria-label="Start tuning">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11.5a7 7 0 0 0 14 0M12 18.5V22"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.75" y="2.5" width="6.5" height="12" rx="3.25"/><path d="M5.2 11.3a6.8 6.8 0 0 0 13.6 0M12 18.1v3.4"/></svg>
       </button>
-      <div id="meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
       <div id="note" aria-hidden="true"></div>
     </div>
   </div>
@@ -35,14 +32,8 @@
 </main>
 <div id="head">
   <div id="art">
-    <svg viewBox="0 0 360 370" aria-hidden="true">
-      <g id="shafts"></g>
-      <rect class="board" x="133" y="326" width="94" height="500"/>
-      <path class="frets" d="M133 392H227M133 470H227M133 544H227M133 614H227"/>
-      <path class="wood" d="M133 330C133 306 92 300 84 268L74 44C73 24 92 16 112 22C138 30 160 26 180 10C200 26 222 30 248 22C268 16 287 24 286 44L276 268C268 300 227 306 227 330Z"/>
-      <rect class="nut" x="131" y="324" width="98" height="10" rx="3"/>
-    </svg>
-    <svg id="strings" viewBox="0 0 360 370" aria-hidden="true"><g id="wires"></g><g id="posts"></g></svg>
+    <img src="headstock.webp" width="1170" height="2080" alt="" draggable="false">
+    <canvas id="strings" aria-hidden="true"></canvas>
     <div id="pegs"></div>
   </div>
 </div>

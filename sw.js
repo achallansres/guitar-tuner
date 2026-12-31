@@ -1,6 +1,6 @@
 // Uses the newest version when there is a signal, and the saved copy when there is not.
-const CACHE = 'tuner-v3';
-const FILES = ['./', 'style.css', 'app.js', 'mic.js', 'pitch.js', 'tracker.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'tuner-v4';
+const FILES = ['./', 'style.css', 'app.js', 'mic.js', 'pitch.js', 'tracker.js', 'headstock.webp', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 const WAIT_MS = 2500;
 
 self.addEventListener('install', (e) => {

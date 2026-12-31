@@ -9,37 +9,133 @@ const LISTEN_MS = 28;   // analyse sound on every other screen refresh; the need
 const TEXT_MS = 220;    // change the number at most this often, so it can be read
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
-// Peg and post positions on the headstock, in the order of STRINGS.
-const PEGS = [[34, 250, 112], [34, 160, 118], [34, 70, 124], [326, 70, 236], [326, 160, 242], [326, 250, 248]];
-const slot = (i) => 145 + i * 14;
+// Where things are in the headstock picture, in units of 1/360 of its width. These match
+// art/headstock.py: tuning buttons, then each string's path from its post, over the nut, down the neck.
+const PEGS = [[34.9, 262.3], [34.9, 172.8], [34.9, 83.5], [325.1, 83.5], [325.1, 172.8], [325.1, 262.3]];
+const WIRES = [
+  { from: [128, 268], nut: [146.6, 340.3], end: [142, 676], width: 3.7 },
+  { from: [131.6, 178], nut: [159.9, 340.3], end: [157, 676], width: 3.0 },
+  { from: [135.8, 86], nut: [173.2, 340.3], end: [172, 676], width: 2.5 },
+  { from: [224.2, 86], nut: [186.8, 340.3], end: [188, 676], width: 2.1 },
+  { from: [228.4, 178], nut: [200.1, 340.3], end: [203, 676], width: 1.7 },
+  { from: [232, 268], nut: [213.4, 340.3], end: [218, 676], width: 1.5 },
+];
+const IVORY = [244, 235, 220], COPPER = [240, 146, 76], GREEN = [98, 230, 164];
 
 const tracker = createTracker();
 let view = tracker.view();
-let wake = null, startedAt = 0, lastFrame = 0, lastRead = 0, level = 0, sound = 0;
+let wake = null, startedAt = 0, lastFrame = 0, lastRead = 0, level = 0;
 
 // ---------- drawing ----------
-$('ticks').innerHTML = Array.from({ length: 21 }, (_, k) => {
-  const big = k % 5 === 0;
-  return `<line class="${big ? 'big' : ''}" x1="180" x2="180" y1="20" y2="${big ? 44 : 34}" transform="rotate(${(k - 10) * SPREAD / 10} 180 200)"/>`;
-}).join('');
-{
-  const a = (IN_TUNE / 50) * SPREAD * Math.PI / 180, r = 172;
-  $('target').setAttribute('d', `M${180 - r * Math.sin(a)} ${200 - r * Math.cos(a)}A${r} ${r} 0 0 1 ${180 + r * Math.sin(a)} ${200 - r * Math.cos(a)}`);
-}
-$('shafts').innerHTML = PEGS.map(([x, y]) => `<line x1="${x}" x2="${x < 180 ? 100 : 260}" y1="${y}" y2="${y}"/>`).join('');
-$('posts').innerHTML = PEGS.map(([, y, px]) => `<circle cx="${px}" cy="${y}" r="8"/>`).join('');
-$('wires').innerHTML = STRINGS.map((_, i) => `<path stroke-width="${4.4 - i * 0.6}"/>`).join('');
 $('pegs').innerHTML = STRINGS.map((s, i) =>
-  `<button aria-pressed="false" aria-label="${s.note}, ${s.name}" style="left:${PEGS[i][0] / 3.6}%;top:${PEGS[i][1] / 3.7}%">${s.note}</button>`).join('');
+  `<button aria-pressed="false" aria-label="${s.note}, ${s.name}" style="left:${PEGS[i][0] / 3.6}%;top:${PEGS[i][1] / 6.4}%">${s.note}</button>`).join('');
 const pegs = [...$('pegs').children];
-const wires = [...$('wires').children];
-const bars = [...$('meter').children];
 
-function drawWire(i, bend = 0) {
-  const [, y, px] = PEGS[i], x = slot(i);
-  wires[i].setAttribute('d', `M${px} ${y}Q${(px + x) / 2 + bend * 0.5} ${(y + 329) / 2} ${x} 329Q${x + bend} 520 ${x} 826`);
+const rgba = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+const mix = (a, b, t) => a.map((v, k) => v + (b[k] - v) * t);
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+// A canvas that draws in units of 1/360 of its width, whatever its size on screen.
+function surface(canvas, sharpness) {
+  const g = canvas.getContext('2d');
+  const self = { g, height: 0, fit(width, height) {
+    const dpr = Math.min(devicePixelRatio || 1, sharpness);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    canvas.style.height = `${height}px`;
+    self.height = height * 360 / width;
+    g.setTransform(canvas.width / 360, 0, 0, canvas.width / 360, 0, 0);
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+  } };
+  return self;
 }
-wires.forEach((_, i) => drawWire(i));
+const scale = surface($('scale'), 3);
+const wires = surface($('strings'), 2);
+new ResizeObserver(() => {
+  const d = $('dial').getBoundingClientRect(), a = $('art').getBoundingClientRect(), h = $('head').getBoundingClientRect();
+  if (!d.width || !a.width) return;
+  scale.fit(d.width, d.height);
+  wires.fit(a.width, Math.min(a.height, h.height));
+  drawDial(performance.now());
+}).observe(document.body);
+
+// What the dial shows, eased towards the current reading.
+const look = { needle: 0, strength: 0, tuned: 0, wave: 0, sound: 0 };
+
+function drawDial(now) {
+  const { g } = scale, cx = 180, cy = 178, R = 160;
+  g.clearRect(0, 0, 360, scale.height);
+  const off = Math.abs(look.needle);
+  const hue = mix(mix(IVORY, COPPER, clamp((off - 3) / 6, 0, 1)), GREEN, look.tuned);
+  const ray = (cents, r0, r1) => {
+    const a = cents / 50 * SPREAD * Math.PI / 180, s = Math.sin(a), c = Math.cos(a);
+    g.beginPath(); g.moveTo(cx + r0 * s, cy - r0 * c); g.lineTo(cx + r1 * s, cy - r1 * c); g.stroke();
+  };
+  for (let c = -50; c <= 50; c += 2) {
+    const major = c % 10 === 0;
+    const near = Math.exp(-(((c - look.needle) / 5) ** 2)) * look.strength;
+    const target = Math.abs(c) <= 4 ? 1 : 0;
+    g.lineWidth = major ? 1.5 : 1.1;
+    g.strokeStyle = rgba(mix(IVORY, hue, Math.max(near, target * look.tuned)), clamp((major ? 0.6 : 0.26) + target * 0.3 + near * 0.7, 0, 1));
+    ray(c, R - (major ? 12 : 7) - near * 7 - (c === 0 ? 5 : 0), R);
+  }
+  if (look.strength > 0.01) {
+    // A line from the center shows how far there is to go.
+    const at = -Math.PI / 2, to = at + look.needle / 50 * SPREAD * Math.PI / 180;
+    g.lineWidth = 2;
+    g.strokeStyle = rgba(hue, 0.75 * look.strength);
+    g.beginPath(); g.arc(cx, cy, R + 7, Math.min(at, to), Math.max(at, to)); g.stroke();
+    for (const [w, a] of [[15, 0.07], [9, 0.13], [3.2, 1]]) {
+      g.lineWidth = w;
+      g.strokeStyle = rgba(hue, a * look.strength);
+      ray(look.needle, R - 28, R + 7);
+    }
+  }
+  // While waiting for a note, a wave follows the sound of the room.
+  if (look.wave > 0.01) {
+    const t = calm.matches ? 0 : now / 1000;
+    [[1, 1.6, 0.95], [0.62, 1.2, 0.45], [-0.55, 1.2, 0.3]].forEach(([size, width, alpha], k) => {
+      g.lineWidth = width;
+      g.strokeStyle = rgba(mix(IVORY, COPPER, k * 0.45), alpha * look.wave);
+      g.beginPath();
+      for (let x = 0; x <= 100; x++) {
+        const u = x / 50 - 1, taper = (1 - u * u) ** 2;
+        const y = 122 + Math.sin(u * (7 + k * 1.7) - t * (4.2 + k)) * taper * size * (1.6 + 34 * look.sound);
+        if (x) g.lineTo(cx + u * 78, y); else g.moveTo(cx + u * 78, y);
+      }
+      g.stroke();
+    });
+  }
+}
+
+function clearWire() { wires.g.clearRect(0, 0, 360, wires.height); }
+
+// The string being played glows, and blurs sideways as a real one does.
+function drawWire(i, swing, strength) {
+  const { g } = wires, w = WIRES[i], hue = mix(COPPER, GREEN, look.tuned);
+  clearWire();
+  g.globalCompositeOperation = 'lighter';
+  const path = (bend) => {
+    g.beginPath();
+    g.moveTo(...w.from);
+    g.quadraticCurveTo((w.from[0] + w.nut[0]) / 2 + bend * 0.35, (w.from[1] + w.nut[1]) / 2, ...w.nut);
+    g.quadraticCurveTo((w.nut[0] + w.end[0]) / 2 + bend, 470, ...w.end);
+    g.stroke();
+  };
+  for (const [extra, alpha] of [[13, 0.07], [7, 0.13], [2.5, 0.28]]) {
+    g.lineWidth = w.width + extra;
+    g.strokeStyle = rgba(hue, alpha * strength);
+    path(0);
+  }
+  g.lineWidth = w.width * 0.8;
+  const ghosts = swing > 0.2 ? [-1, -0.7, 0, 0.7, 1] : [0];
+  for (const k of ghosts) {
+    g.strokeStyle = rgba(mix(hue, [255, 255, 255], 0.35), (ghosts.length > 1 ? 0.3 : 0.85) * strength);
+    path(k * swing);
+  }
+  g.globalCompositeOperation = 'source-over';
+}
 
 function setState(s) { if (document.body.dataset.state !== s) document.body.dataset.state = s; }
 function say(main, detail = '') {
@@ -56,7 +152,6 @@ function paintPegs() {
     p.classList.toggle('on', i === view.string);
     p.classList.toggle('done', view.done.has(i));
     p.setAttribute('aria-pressed', i === view.locked);
-    wires[i].classList.toggle('on', i === view.string);
   });
   $('auto').setAttribute('aria-pressed', view.locked === null);
 }
@@ -105,8 +200,11 @@ function off(message = 'Tap to start', detail = 'Standard tuning') {
   tracker.reset();
   view = tracker.view();
   paintPegs();
-  stillWires();
   setState('off');
+  playing = null;
+  Object.assign(look, { strength: 0, wave: 0, tuned: 0, sound: 0 });
+  clearWire();
+  drawDial(performance.now());
   say(message, detail);
 }
 
@@ -156,45 +254,34 @@ function loop() {
   requestAnimationFrame(step);
 }
 
-let needle = null, bend = 0, moving = null;
-function stillWires() {
-  if (moving !== null) drawWire(moving);
-  moving = null;
-  bend = 0;
-  needle = null;
-}
+let playing = null, swing = 0, glow = 0;
 
 function animate(now, dt) {
   const near = (ms) => 1 - Math.exp(-dt / ms);
+  const ease = (key, to, ms) => { look[key] += (to - look[key]) * near(ms); };
+  const live = view.phase === 'note';
 
   // The needle glides to its target, but appears in place when a note starts.
-  if (view.phase === 'note') {
-    const target = Math.max(-50, Math.min(50, view.cents));
-    needle = needle === null ? target : needle + (target - needle) * near(30);
-    $('needle').style.transform = `rotate(${(needle / 50 * SPREAD).toFixed(2)}deg)`;
-  } else needle = null;
-
-  // The meter rises quickly and falls slowly. Room hiss barely moves it.
-  const loud = Math.max(0, Math.min(1, (20 * Math.log10(level + 1e-6) + 64) / 42));
-  sound += (loud - sound) * near(loud > sound ? 60 : 260);
-  if (view.phase === 'idle') bars.forEach((b, k) => {
-    const wobble = calm.matches ? 1 : 0.85 + 0.15 * Math.sin(now / 170 + k * 1.9);
-    const height = Math.max(8, 80 * sound * (1 - Math.abs(k - 3) * 0.2) * wobble);
-    b.style.clipPath = `inset(${((80 - height) / 2).toFixed(1)}px 0 round 4px)`;
-  });
-
-  // Only the string being played moves.
-  const playing = view.phase === 'note' && !calm.matches ? view.string : null;
-  if (playing !== null && playing !== moving) {
-    if (moving !== null) drawWire(moving);
-    moving = playing;
-    bend = 0;
+  if (live) {
+    const target = clamp(view.cents, -50, 50);
+    if (look.strength < 0.05) look.needle = target;
+    else ease('needle', target, 30);
   }
-  if (moving !== null) {
-    bend += ((playing === null ? 0 : 1.5 + sound * 6) - bend) * near(120);
-    if (playing === null && bend < 0.15) stillWires();
-    else drawWire(moving, Math.sin(now / 15) * bend);
-  }
+  ease('strength', live ? 1 : view.phase === 'held' ? 0.35 : 0, live ? 50 : 160);
+  ease('tuned', live && view.tuned ? 1 : 0, 110);
+  ease('wave', view.phase === 'idle' ? 1 : 0, view.phase === 'idle' ? 220 : 70);
+
+  // The wave rises quickly and falls slowly. Room hiss barely moves it.
+  const loud = clamp((20 * Math.log10(level + 1e-6) + 64) / 42, 0, 1);
+  ease('sound', loud, loud > look.sound ? 60 : 260);
+  drawDial(now);
+
+  if (live && view.string !== playing) { playing = view.string; swing = 0; glow = 0; }
+  if (playing === null) return;
+  glow += ((live ? 1 : 0) - glow) * near(live ? 70 : 220);
+  swing += ((live && !calm.matches ? 1.2 + look.sound * 3.6 : 0) - swing) * near(130);
+  if (!live && glow < 0.02) { playing = null; clearWire(); }
+  else drawWire(playing, swing * (0.86 + 0.14 * Math.sin(now / 45)), glow);
 }
 
 // ---------- controls ----------
